@@ -1,6 +1,5 @@
 const Event = require("../models/eventModel");
 const asyncHandler = require("../middleware/asyncHandler");
-const { createEventSchema } = require("../validators/eventValidator");
 
 exports.getEvents = async (req, res) => {
   try {
@@ -49,13 +48,6 @@ exports.getEvents = async (req, res) => {
 
 // CREATE EVENT
 exports.createEvent = async (req, res) => {
-  const { error } = createEventSchema.validate(req.body);
-
-  if (error) {
-    return res.status(400).json({
-      message: error.details[0].message,
-    });
-  }
 
   try {
     const { name, date, location, price, description } = req.body;
@@ -85,9 +77,8 @@ exports.createEvent = async (req, res) => {
 
 // UPDATE EVENT
 exports.updateEvent = asyncHandler(async (req, res) => {
-  const event = await eventModel.findById(req.params.id);
+  const event = await Event.findById(req.params.id);
 
-  // CHECK EVENT
   if (!event) {
     return res.status(404).json({
       success: false,
@@ -95,14 +86,13 @@ exports.updateEvent = asyncHandler(async (req, res) => {
     });
   }
 
-  // UPDATE EVENT
-  const updatedEvent = await eventModel.findByIdAndUpdate(
+  const updatedEvent = await Event.findByIdAndUpdate(
     req.params.id,
     req.body,
     {
       new: true,
       runValidators: true,
-    },
+    }
   );
 
   res.status(200).json({
@@ -114,9 +104,8 @@ exports.updateEvent = asyncHandler(async (req, res) => {
 
 // DELETE EVENT
 exports.deleteEvent = asyncHandler(async (req, res) => {
-  const event = await eventModel.findById(req.params.id);
+  const event = await Event.findById(req.params.id);
 
-  // CHECK EVENT
   if (!event) {
     return res.status(404).json({
       success: false,
@@ -124,7 +113,6 @@ exports.deleteEvent = asyncHandler(async (req, res) => {
     });
   }
 
-  // DELETE EVENT
   await event.deleteOne();
 
   res.status(200).json({

@@ -1,17 +1,19 @@
+
 const axios = require("axios");
-const eventModel = require("../models/eventModel");
-const sendEmail = require("../utils/sendEmail");
-const Ticket = require("../models/ticketModel");
 const crypto = require("crypto");
+
+const eventModel = require("../models/eventModel");
+const Ticket = require("../models/ticketModel");
+const sendEmail = require("../utils/sendEmail");
 const generateQR = require("../utils/generateQR");
 const ticketTemplate = require("../utils/emailTemplate");
-const { getEnvironmentData } = require("worker_threads");
+
 const asyncHandler = require("../middleware/asyncHandler");
 const { initializePaymentSchema } = require("../validators/paymentValidator");
 const logger = require("../utils/logger");
 
+// Initialize a payment with Paystack
 exports.initializePayment = asyncHandler(async (req, res) => {
-  // ✅ 1. VALIDATE FIRST (TOP OF FUNCTION)
   const { error } = initializePaymentSchema.validate(req.body);
 
   if (error) {
@@ -50,44 +52,117 @@ exports.initializePayment = asyncHandler(async (req, res) => {
         },
       },
     );
+
     logger.info("Payment initialized successfully", {
       email,
       eventId,
       amount,
     });
-    res.json(response.data);
+
+    return res.json(response.data);
   } catch (error) {
     logger.error("Payment initialization failed", {
       message: error.message,
       paystackError: error.response?.data,
       stack: error.stack,
     });
-    res.status(500).json({
+
+    return res.status(500).json({
       error: "Payment failed",
     });
   }
 });
 
-// SECURE WEBHOOK
+// Generate the QR code and deliver the ticket email.
+// The ticket is already saved before this function runs.
+const deliverTicketEmail = async (ticket, eventData) => {
+  try {
+    // Record that another delivery attempt has started.
+    ticket.emailStatus = "pending";
+    ticket.emailAttempts = (ticket.emailAttempts || 0) + 1;
+    ticket.lastEmailError = null;
+
+    await ticket.save();
+
+    const qrData =
+      `https://event-ticket-api.onrender.com/api/v1/tickets/verify/${ticket.ticketId}`;
+
+    const qrImage = await generateQR(qrData);
+
+    if (!qrImage) {
+      throw new Error("QR code generation failed");
+    }
+
+    const html = ticketTemplate({
+      eventName: ticket.eventName,
+      ticketId: ticket.ticketId,
+      reference: ticket.reference,
+      date: eventData.date,
+      location: eventData.location,
+      qrImage,
+    });
+
+    await sendEmail(
+      ticket.email,
+      "Your Ticket 🎟️",
+      html,
+      qrImage,
+    );
+
+    // Mark delivery successful only after the email provider accepts it.
+    ticket.emailStatus = "sent";
+    ticket.emailSentAt = new Date();
+    ticket.lastEmailError = null;
+
+    await ticket.save();
+
+    logger.info("Ticket email sent successfully", {
+      email: ticket.email,
+      ticketId: ticket.ticketId,
+      reference: ticket.reference,
+      attempts: ticket.emailAttempts,
+    });
+  } catch (error) {
+    // Keep the existing ticket so a later webhook can retry delivery.
+    ticket.emailStatus = "failed";
+    ticket.lastEmailError = error.message;
+
+    await ticket.save();
+
+    logger.error("Ticket email delivery failed", {
+      ticketId: ticket.ticketId,
+      reference: ticket.reference,
+      attempts: ticket.emailAttempts,
+      message: error.message,
+      stack: error.stack,
+    });
+
+    throw error;
+  }
+};
+
+// Secure Paystack webhook
 exports.handleWebhook = asyncHandler(async (req, res) => {
   try {
     const signature = req.headers["x-paystack-signature"];
     const secretKey = process.env.PAYSTACK_SECRET_KEY;
 
+    // Check that all signature verification requirements exist.
     if (!req.rawBody || !signature || !secretKey) {
       logger.warn("Webhook signature verification prerequisites missing");
       return res.sendStatus(401);
     }
 
+    // Calculate the expected Paystack signature.
     const expectedHash = crypto
       .createHmac("sha512", secretKey)
       .update(req.rawBody)
       .digest("hex");
 
-    // Compare hashes safely and reject malformed signatures.
     const expectedBuffer = Buffer.from(expectedHash, "hex");
     const receivedBuffer = Buffer.from(signature, "hex");
 
+    // Reject invalid signatures using a timing-safe comparison.
     if (
       receivedBuffer.length !== expectedBuffer.length ||
       !crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
@@ -98,139 +173,133 @@ exports.handleWebhook = asyncHandler(async (req, res) => {
 
     logger.info("Paystack signature verified");
 
-    const event = req.body;
+    const webhookEvent = req.body;
 
     logger.info("Paystack webhook received", {
-      event: event?.event,
+      event: webhookEvent?.event,
     });
 
-    // ===============================
-    // 2. HANDLE SUCCESSFUL PAYMENT
-    // ===============================
-    if (event.event === "charge.success") {
-      try {
-        const email = event.data.customer.email;
-        const reference = event.data.reference;
-        const eventId = event.data.metadata?.eventID;
+    // We only need to process successful charges.
+    if (webhookEvent?.event !== "charge.success") {
+      return res.sendStatus(200);
+    }
 
-        // IDEMPOTENCY CHECK
-        const existingTicket = await Ticket.findOne({
+    const paymentData = webhookEvent.data;
+
+    const email = paymentData?.customer?.email;
+    const reference = paymentData?.reference;
+    const eventId = paymentData?.metadata?.eventID;
+
+    if (!email || !reference) {
+      logger.error("Webhook is missing customer email or payment reference");
+      return res.sendStatus(400);
+    }
+
+    // Look for a ticket created by an earlier webhook attempt.
+    let ticket = await Ticket.findOne({ reference });
+
+    if (ticket) {
+      // A successfully delivered ticket must not be emailed again.
+      if (ticket.emailStatus === "sent") {
+        logger.info("Duplicate webhook ignored; ticket email already sent", {
+          reference,
+          ticketId: ticket.ticketId,
+        });
+
+        return res.sendStatus(200);
+      }
+
+      logger.warn("Existing ticket found; retrying email delivery", {
+        reference,
+        ticketId: ticket.ticketId,
+        emailStatus: ticket.emailStatus,
+      });
+    } else {
+      // An event ID is required when creating a new ticket.
+      if (!eventId) {
+        logger.warn("No event ID found in Paystack metadata", {
           reference,
         });
 
-        if (existingTicket) {
-          logger.warn("Duplicate webhook ignored", {
-            reference,
-          });
+        return res.sendStatus(400);
+      }
 
-          return res.sendStatus(200);
-        }
+      const eventData = await eventModel.findById(eventId);
 
-        logger.info("Payment metadata received", {
-          metadata: event.data.metadata,
-        });
-        if (!eventId) {
-          logger.warn("❌ No event ID found in Paystack metadata");
-          return res.sendStatus(400);
-        }
-
-        const eventData = await eventModel.findById(eventId);
-
-        if (!eventData) {
-          logger.warn("Event not found during webhook processing", {
-            eventId,
-            reference,
-          });
-          return res.sendStatus(404);
-        }
-
-        logger.info("Event found", {
-          eventName: eventData.name,
+      if (!eventData) {
+        logger.warn("Event not found during webhook processing", {
           eventId,
+          reference,
         });
-        logger.info("Event found", {
-          eventName: eventData.name,
-          eventId,
-        });
-        // ===============================
-        // 3. GENERATE TICKET ID
-        // ===============================
-        const ticketId = String(Math.floor(100000 + Math.random() * 900000));
 
-        // ===============================
-        // 4. SAVE TICKET TO DATABASE
-        // ===============================
-        const ticket = await Ticket.create({
+        return res.sendStatus(404);
+      }
+
+      // Generate a unique six-digit ticket ID.
+      const ticketId = String(
+        Math.floor(100000 + Math.random() * 900000),
+      );
+
+      try {
+        // Save the ticket before attempting QR generation or email delivery.
+        ticket = await Ticket.create({
           email,
           eventName: eventData.name,
           eventId: eventData._id,
           ticketId,
           reference,
           paidAt: new Date(),
+          emailStatus: "pending",
         });
 
         logger.info("Ticket created successfully", {
           ticketId,
           email,
           eventName: eventData.name,
-        });
-        // ===============================
-        // 5. GENERATE QR CODE
-        // ===============================
-        const qrData = `https://event-ticket-api.onrender.com/api/v1/tickets/verify/${ticketId}`;
-        const qrImage = await generateQR(qrData);
-
-        if (!qrImage) {
-          logger.error("QR code generation failed");
-          return res.sendStatus(500);
-        }
-
-        logger.info("QR code generated");
-        // ===============================
-        // 6. PREPARE EMAIL
-        // ===============================
-        const html = ticketTemplate({
-          eventName: eventData.name,
-          ticketId,
           reference,
-          date: eventData.date,
-          location: eventData.location,
-          qrImage,
         });
-
-        // ===============================
-        // 7. SEND EMAIL WITH QR
-        // ===============================
-
-        await sendEmail(email, "Your Ticket 🎟️", html, qrImage);
-        logger.info("Ticket email sent successfully", {
-          email,
-          ticketId,
-        });
-      } catch (err) {
-        if (err.code === 11000) {
-          logger.warn("Duplicate payment reference", {
-            reference: err.keyValue.reference,
-          });
-
-          return res.sendStatus(200);
+      } catch (error) {
+        // Another simultaneous webhook may have created this reference.
+        if (error.code !== 11000) {
+          throw error;
         }
-        logger.error("Webhook inner processing failed", {
-          message: err.message,
-          stack: err.stack,
+
+        ticket = await Ticket.findOne({ reference });
+
+        if (!ticket) {
+          throw error;
+        }
+
+        logger.warn("Ticket already exists; using existing ticket", {
+          reference,
+          ticketId: ticket.ticketId,
         });
       }
     }
 
-    // ===============================
-    // 8. RESPOND TO PAYSTACK
-    // ===============================
-    res.sendStatus(200);
+    // Load the event associated with this ticket.
+    const eventData = await eventModel.findById(ticket.eventId);
+
+    if (!eventData) {
+      logger.error("Ticket event could not be found", {
+        reference,
+        ticketId: ticket.ticketId,
+      });
+
+      return res.sendStatus(500);
+    }
+
+    // Deliver or retry delivery using the same ticket.
+    await deliverTicketEmail(ticket, eventData);
+
+    return res.sendStatus(200);
   } catch (error) {
     logger.error("Webhook processing failed", {
       message: error.message,
       stack: error.stack,
     });
-    res.sendStatus(500);
+
+    // A non-200 response tells Paystack that processing did not complete.
+    return res.sendStatus(500);
   }
 });

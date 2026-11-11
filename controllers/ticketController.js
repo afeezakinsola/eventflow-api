@@ -1,46 +1,66 @@
+
 const Ticket = require("../models/ticketModel");
+const logger = require("../utils/logger");
 
-//verify ticket
+// Verify a ticket using an atomic database update
 exports.verifyTicket = async (req, res) => {
+  const { ticketId } = req.params;
+
   try {
-    const { ticketId } = req.params;
+    // Find an unused ticket and mark it as used in ONE operation.
+    // Only one simultaneous request can successfully update it.
+    const ticket = await Ticket.findOneAndUpdate(
+      {
+        ticketId: String(ticketId),
+        isUsed: { $ne: true },
+      },
+      {
+        $set: { isUsed: true },
+      },
+      {
+        new: true,
+        runValidators: true,
+      },
+    );
 
-    //console.log("PARAMS:", req.params);
-
-    // 🔍 ADD DEBUG HERE
-    //const allTickets = await Ticket.find();
-    //console.log("ALL TICKETS:", allTickets);
-
-    const ticket = await Ticket.findOne({
-      ticketId: String(ticketId),
-    });
-
+    // If no ticket was updated, determine why.
     if (!ticket) {
-      return res.status(404).json({
-        success: false,
-        message: "❌ Invalid ticket",
+      const existingTicket = await Ticket.findOne({
+        ticketId: String(ticketId),
       });
-    }
 
-    if (ticket.isUsed) {
+      // The ticket doesn't exist.
+      if (!existingTicket) {
+        return res.status(404).json({
+          success: false,
+          message: "❌ Invalid ticket",
+        });
+      }
+
+      // The ticket exists but has already been used.
       return res.status(400).json({
         success: false,
         message: "⚠️ Ticket already used",
       });
     }
 
-    ticket.isUsed = true;
-    await ticket.save();
+    logger.info("Ticket verified successfully", {
+      ticketId,
+    });
 
-    res.json({
+    return res.json({
       success: true,
       message: "✅ Ticket valid",
       data: ticket,
     });
   } catch (error) {
-    console.log("❌ Verify error:", error.message);
+    logger.error("Ticket verification failed", {
+      ticketId,
+      message: error.message,
+      stack: error.stack,
+    });
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: "Server Error",
     });

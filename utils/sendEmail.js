@@ -1,41 +1,59 @@
-const { BrevoClient } = require("@getbrevo/brevo");
 
-const brevo = new BrevoClient({
-  apiKey: process.env.BREVO_API_KEY,
+const Mailjet = require("node-mailjet");
+
+const mailjet = new Mailjet({
+  apiKey: process.env.MAILJET_API_KEY,
+  apiSecret: process.env.MAILJET_SECRET_KEY,
 });
 
 const sendEmail = async (to, subject, html, qrImage) => {
   try {
     // Prepare the email
-    const email = {
-      sender: {
-        name: process.env.BREVO_SENDER_NAME || "Event Tickets",
-        email: process.env.BREVO_SENDER_EMAIL,
+    const message = {
+      From: {
+        Email: process.env.MAILJET_SENDER_EMAIL,
+        Name: process.env.MAILJET_SENDER_NAME || "Event Tickets",
       },
-      to: [{ email: to }],
-      subject,
-      htmlContent: html,
+      To: [{ Email: to }],
+      Subject: subject,
+      HTMLPart: html,
     };
 
     // Attach the QR image if one was provided
     if (qrImage) {
-      const base64Content = qrImage.replace(/^data:image\/\w+;base64,/, "");
+      const base64Content = qrImage.replace(
+        /^data:image\/[^;]+;base64,/i,
+        ""
+      );
 
-      email.attachment = [
+      message.Attachments = [
         {
-          name: "ticket.png",
-          content: base64Content,
+          ContentType: "image/png",
+          Filename: "ticket.png",
+          Base64Content: base64Content,
         },
       ];
     }
 
-    const result = await brevo.transactionalEmails.sendTransacEmail(email);
+    const result = await mailjet
+      .post("send", { version: "v3.1" })
+      .request({
+        Messages: [message],
+      });
 
-    console.log("✅ Email accepted by Brevo:", result.messageId);
+    const messageResult = result.body.Messages[0];
 
-    return result;
+    console.log("✅ Email sent through Mailjet:", messageResult.Status);
+
+    return result.body;
   } catch (error) {
-    console.error("❌ Email error:", error.message || error);
+    console.error("❌ Mailjet email error:");
+
+    if (error.response?.body) {
+      console.error(error.response.body);
+    } else {
+      console.error(error.message || error);
+    }
 
     throw error;
   }

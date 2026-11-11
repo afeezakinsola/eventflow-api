@@ -10,8 +10,10 @@ const {
 } = require("../controllers/eventController");
 
 const validate = require("../middleware/validate");
-const { createEventSchema } = require("../validators/eventValidator");
-
+const {
+  createEventSchema,
+  updateEventSchema,
+} = require("../validators/eventValidator");
 /**
  * @swagger
  * /api/v1/events:
@@ -140,7 +142,7 @@ router.get("/", getEvents);
  */
 
 // UPDATE EVENT
-router.put("/:id", protect, adminOnly, updateEvent);
+router.put("/:id", protect, adminOnly, validate(updateEventSchema), updateEvent);
 
 /**
  * @swagger
