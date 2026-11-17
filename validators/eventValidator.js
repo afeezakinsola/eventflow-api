@@ -1,3 +1,4 @@
+
 const Joi = require("joi");
 
 // Reusable event date validation
@@ -52,8 +53,6 @@ exports.updateEventSchema = Joi.object({
   location: Joi.string().trim(),
   date: eventDateSchema,
   description: Joi.string().allow(""),
-})
-  .min(1)
-  .messages({
-    "object.min": "Provide at least one field to update.",
-  });
+}).min(1).messages({
+  "object.min": "Provide at least one field to update.",
+});

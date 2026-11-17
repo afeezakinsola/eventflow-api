@@ -8,7 +8,7 @@ const {
   updateEvent,
   deleteEvent,
 } = require("../controllers/eventController");
-
+const upload = require("../middleware/uploadMiddleware");
 const validate = require("../middleware/validate");
 const {
   createEventSchema,
@@ -65,8 +65,14 @@ const {
  */
 
 // CREATE event
-router.post("/", protect, adminOnly, validate(createEventSchema), createEvent);
-
+router.post(
+  "/",
+  protect,
+  adminOnly,
+  upload.single("image"),
+  validate(createEventSchema),
+  createEvent
+);
 /**
  * @swagger
  * /api/v1/events:
@@ -142,8 +148,14 @@ router.get("/", getEvents);
  */
 
 // UPDATE EVENT
-router.put("/:id", protect, adminOnly, validate(updateEventSchema), updateEvent);
-
+router.put(
+  "/:id",
+  protect,
+  adminOnly,
+  upload.single("image"),
+  validate(updateEventSchema),
+  updateEvent
+);
 /**
  * @swagger
  * /api/v1/events/{id}:

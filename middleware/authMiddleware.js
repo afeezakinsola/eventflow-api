@@ -1,22 +1,34 @@
+
 const jwt = require("jsonwebtoken");
 const Admin = require("../models/adminModel");
-
+const logger = require("../utils/logger");
 const protect = async (req, res, next) => {
   try {
     let token;
 
-    //CHECK AUTH HEADER
+    // Check whether the request contains a Bearer token.
     if (
       req.headers.authorization &&
-      req.headers.authorization.startsWith("Bearer")
+      req.headers.authorization.startsWith("Bearer ")
     ) {
       token = req.headers.authorization.split(" ")[1];
 
-      //VERIFY TOKEN
+      // Verify the JWT using the application's secret.
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-      //GET ADMIN
-      req.admin = await Admin.findById(decoded.id).select("-password");
+      // Find the admin associated with the token.
+      const admin = await Admin.findById(decoded.id).select("-password");
+
+      // Reject the request if the admin no longer exists.
+      if (!admin) {
+        return res.status(401).json({
+          success: false,
+          message: "Admin account no longer exists",
+        });
+      }
+
+      // Attach the authenticated admin to the request.
+      req.admin = admin;
 
       next();
     } else {
@@ -26,11 +38,12 @@ const protect = async (req, res, next) => {
       });
     }
   } catch (error) {
-    console.log(error.message);
-
+logger.warn("Authentication error", {
+  message: error.message,
+});
     return res.status(401).json({
       success: false,
-      message: "Token failed",
+      message: "Invalid or expired token",
     });
   }
 };

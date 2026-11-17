@@ -1,91 +1,135 @@
+
 const Admin = require("../models/adminModel");
 const generateToken = require("../utils/generateToken");
 const asyncHandler = require("../middleware/asyncHandler");
+const crypto = require("crypto");
 
-// REGISTER ADMIN
-exports.registerAdmin = async (req, res) => {
-  try {
-    const { name, email, password } = req.body;
+// ONE-TIME FIRST ADMIN SETUP
+exports.setupAdmin = asyncHandler(async (req, res) => {
+  const { name, email, password } = req.body;
 
-    const existingAdmin = await Admin.findOne({ email });
+  // The setup key must be configured in the backend environment.
+  const setupKey = process.env.ADMIN_SETUP_KEY;
+  const providedKey = req.headers["x-admin-setup-key"];
 
-    if (existingAdmin) {
-      return res.status(400).json({
-        success: false,
-        message: "Admin already exists",
-      });
-    }
-
-    const admin = await Admin.create({
-      name,
-      email,
-      password,
-    });
-
-    res.status(201).json({
-      success: true,
-      message: "Admin registered successfully",
-
-      token: generateToken(admin._id),
-
-      admin: {
-        id: admin._id,
-        name: admin.name,
-        email: admin.email,
-      },
-    });
-  } catch (error) {
-    console.log(error);
-
-    res.status(500).json({
+  if (!setupKey) {
+    return res.status(503).json({
       success: false,
-      message: "Server error",
+      message: "Admin setup is not configured",
     });
   }
-};
 
-// LOGIN ADMIN
-exports.loginAdmin = async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    // FIND ADMIN
-    const admin = await Admin.findOne({ email });
-
-    if (!admin) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid email",
-      });
-    }
-
-    // CHECK PASSWORD
-    const isMatch = await admin.matchPassword(password);
-
-    if (!isMatch) {
-      return res.status(401).json({
-        success: false,
-        message: "Wrong Password",
-      });
-    }
-
-    res.status(200).json({
-      success: true,
-      message: "Login successful",
-      token: generateToken(admin._id),
-
-      admin: {
-        id: admin._id,
-        name: admin.name,
-        email: admin.email,
-      },
-    });
-  } catch (error) {
-    console.log(error);
-
-    res.status(500).json({
+  // Check that the supplied setup key is correct.
+  if (
+    typeof providedKey !== "string" ||
+    Buffer.byteLength(providedKey) !== Buffer.byteLength(setupKey) ||
+    !crypto.timingSafeEqual(
+      Buffer.from(providedKey),
+      Buffer.from(setupKey)
+    )
+  ) {
+    return res.status(401).json({
       success: false,
-      message: "Server error",
+      message: "Invalid setup key",
     });
   }
-};
+
+  // Only allow setup when no administrator exists.
+  const adminCount = await Admin.countDocuments();
+
+  if (adminCount > 0) {
+    return res.status(403).json({
+      success: false,
+      message: "Admin setup has already been completed",
+    });
+  }
+
+  // Create the first administrator.
+  const admin = await Admin.create({
+    name,
+    email,
+    password,
+    isSuperAdmin: true,
+  });
+
+  return res.status(201).json({
+    success: true,
+    message: "First admin created successfully",
+    token: generateToken(admin._id),
+    admin: {
+      id: admin._id,
+      name: admin.name,
+      email: admin.email,
+    },
+  });
+});
+
+// ADMIN LOGIN
+exports.loginAdmin = asyncHandler(async (req, res) => {
+  const { email, password } = req.body;
+
+  const admin = await Admin.findOne({ email });
+
+  if (!admin) {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid email or password",
+    });
+  }
+
+  const isMatch = await admin.matchPassword(password);
+
+  if (!isMatch) {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid email or password",
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: "Login successful",
+    token: generateToken(admin._id),
+    admin: {
+      id: admin._id,
+      name: admin.name,
+      email: admin.email,
+    },
+  });
+});
+
+
+// CREATE A NEW ADMINISTRATOR
+exports.createAdmin = asyncHandler(async (req, res) => {
+  const { name, email, password } = req.body;
+
+  // Check whether an admin with this email already exists.
+  const existingAdmin = await Admin.findOne({ email });
+
+  if (existingAdmin) {
+    return res.status(409).json({
+      success: false,
+      message: "An administrator with this email already exists",
+    });
+  }
+
+  // Create the new admin.
+  // isSuperAdmin defaults to false in the Admin model.
+  const admin = await Admin.create({
+    name,
+    email,
+    password,
+  });
+
+  return res.status(201).json({
+    success: true,
+    message: "Administrator created successfully",
+    admin: {
+      id: admin._id,
+      name: admin.name,
+      email: admin.email,
+      role: admin.role,
+      isSuperAdmin: admin.isSuperAdmin,
+    },
+  });
+});

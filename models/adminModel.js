@@ -23,6 +23,11 @@ const adminSchema = new mongoose.Schema({
     enum: ["admin"],
     default: "admin",
   },
+
+  isSuperAdmin: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 // HASH PASSWORD

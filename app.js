@@ -38,7 +38,12 @@ const stream = {
   write: (message) => logger.info(message.trim()),
 };
 
-app.use(morgan("combined", { stream }));
+app.use(
+  morgan("combined", {
+    stream,
+    skip: () => process.env.NODE_ENV === "test",
+  })
+);
 
 // Prometheus HTTP request duration metric.
 app.use((req, res, next) => {
@@ -61,7 +66,10 @@ app.use(hpp());
 
 app.use(
   cors({
-    origin: ["http://localhost:3000"],
+    origin: [
+      "http://localhost:3000",
+      "http://localhost:5173",
+    ],
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     credentials: true,
   })
