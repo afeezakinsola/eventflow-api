@@ -68,7 +68,7 @@ app.use(
   cors({
     origin: [
       "http://localhost:3000",
-      "http://localhost:5173",
+      "http://localhost:5174",
       "https://event-ticket-frontend-xi.vercel.app",
     ],
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
